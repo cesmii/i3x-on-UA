@@ -6,7 +6,7 @@ Runs **our** gateway and the **WG member's** gateway side by side against the sa
 |---|---|---|
 | `cesmii` | `gateway/`: ours (TypeScript, node-opcua) | `docs/gateway/MAPPING.md` |
 | `uns` | `uns/`: a naive, hand-authored UNS-style asset model over a polling connector (TypeScript) | `uns/README.md` |
-| `i3x2ua` | [i3x2ua](https://github.com/AndreasHeine/i3x2ua) by Andreas Heine (Python, FastAPI, asyncua), run as his **unmodified published container** `ghcr.io/andreasheine/i3x2ua:1.16.2` | [OPCUA_I3X_MAPPING_PROFILE.md](https://github.com/AndreasHeine/i3x2ua/blob/master/docs/OPCUA_I3X_MAPPING_PROFILE.md) |
+| `i3x2ua` | [i3x2ua](https://github.com/AndreasHeine/i3x2ua) by Andreas Heine (Python, FastAPI, asyncua), run as his **unmodified published container** `ghcr.io/andreasheine/i3x2ua:1.19.0` | [OPCUA_I3X_MAPPING_PROFILE.md](https://github.com/AndreasHeine/i3x2ua/blob/master/docs/OPCUA_I3X_MAPPING_PROFILE.md) |
 
 (`AndreasHeine/SampleServer-node-opcua` is his OPC UA *sample server*, not the gateway; here every gateway reads our beverage-plant server instead.)
 
@@ -56,6 +56,10 @@ location = /v1/info { auth_request off; proxy_pass http://127.0.0.1:8081/v1/info
 ```
 
 `proxy_buffering off` is required for SSE (`/subscriptions/stream`).
+
+## Image bump to 1.19.0 (2026-12-01)
+
+Pinned `ghcr.io/andreasheine/i3x2ua:1.19.0` (released 2026-11-17). All our `env:` settings and container port 8000 are unchanged in his 1.19.0 `.env-example` and Dockerfile. Conformance against the Line 1 plant: **1.0 Compatible**, 52 passed, 0 failed, 6 skipped (writes are off, per his default). The first-run table below is the 1.16.2 baseline.
 
 ## First run (2026-11-05, Line 1 plant, `npm run compare -- status / conformance`)
 

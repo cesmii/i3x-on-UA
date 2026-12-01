@@ -57,7 +57,7 @@ gateways:
     docs: https://github.com/AndreasHeine/i3x2ua/blob/master/docs/OPCUA_I3X_MAPPING_PROFILE.md
     license: AGPL-3.0-or-later (run as an unmodified upstream container; no code is copied into this repo)
     kind: docker
-    image: ghcr.io/andreasheine/i3x2ua:1.16.2      # pinned release (2026-11-04); bump deliberately
+    image: ghcr.io/andreasheine/i3x2ua:1.19.0      # pinned release (2026-11-17); bump deliberately
     containerName: i3x2ua-compare
     containerPort: 8000                # inside the container (fixed by his image)
     port: 8082                         # on this machine: change here only

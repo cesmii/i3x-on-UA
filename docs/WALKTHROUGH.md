@@ -1,6 +1,6 @@
 # Walkthrough: find it in all four views
 
-*Phase 6, 2026-11-05. A guided compare for the WG: follow the syrup to the bottle and find each thing in the OPC UA model (UaExpert) and in the three i3X interpretations (i3X Explorer). Values below were observed live on Line 1; counts and readings will move.*
+*Phase 6, 2026-11-05. A guided compare for the WG: follow the syrup to the bottle and find each thing in the OPC UA model (UaExpert) and in the three i3X interpretations (i3X Explorer). Values below were observed live on Line 1; counts and readings will move. The i3x2ua stops were re-checked against i3x2ua 1.19.0 on 2026-12-01 and still hold.*
 
 | View | Connect to | What it is |
 |---|---|---|
