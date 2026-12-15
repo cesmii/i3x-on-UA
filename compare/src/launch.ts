@@ -48,6 +48,8 @@ function loadConfig(): Config {
 }
 /** Public deployment (COMPARE_READ_ONLY=1): the front door rejects PUT/DELETE/PATCH for every gateway and disables /_switch. */
 const READ_ONLY = process.env.COMPARE_READ_ONLY === "1" || process.env.COMPARE_READ_ONLY === "true";
+/** CORS on the front door (default on; FRONT_DOOR_CORS=0 to turn off). Behind Nginx, Nginx hides these and sets its own. */
+const CORS = process.env.FRONT_DOOR_CORS !== "0" && process.env.FRONT_DOOR_CORS !== "false";
 /** systemd deployments: if a managed process dies, exit so Restart=always brings the whole stack back. */
 const EXIT_ON_CHILD_FAILURE = process.env.COMPARE_EXIT_ON_CHILD_FAILURE === "1" || process.env.COMPARE_EXIT_ON_CHILD_FAILURE === "true";
 const url = (g: Gateway) => `http://localhost:${g.port}/v1`;
@@ -205,6 +207,15 @@ function endToEnd<T extends http.IncomingHttpHeaders>(h: T): T {
 
 function route(req: http.IncomingMessage, res: http.ServerResponse, cfg: Config, ready: Record<string, string>) {
   const u = req.url ?? "/";
+  if (CORS) {   // so the browser i3X Explorer (explorer.i3x.dev) can use a local or Codespaces copy directly
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    if (req.method === "OPTIONS") {
+      res.writeHead(204, { "Access-Control-Allow-Methods": READ_ONLY ? "GET, POST, OPTIONS" : "GET, POST, PUT, OPTIONS",
+        "Access-Control-Allow-Headers": req.headers["access-control-request-headers"] ?? "*", "Access-Control-Max-Age": "86400" });
+      res.end();
+      return;
+    }
+  }
   if (u === "/" || u === "/_status") {
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end(JSON.stringify({ active: cfg.active, frontDoor: `/v1 → ${cfg.active}`, gateways: Object.fromEntries(Object.entries(cfg.gateways).map(([n, g]) =>
