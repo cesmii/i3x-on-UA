@@ -48,6 +48,8 @@ function loadConfig(): Config {
 }
 /** Public deployment (COMPARE_READ_ONLY=1): the front door rejects PUT/DELETE/PATCH for every gateway and disables /_switch. */
 const READ_ONLY = process.env.COMPARE_READ_ONLY === "1" || process.env.COMPARE_READ_ONLY === "true";
+/** systemd deployments: if a managed process dies, exit so Restart=always brings the whole stack back. */
+const EXIT_ON_CHILD_FAILURE = process.env.COMPARE_EXIT_ON_CHILD_FAILURE === "1" || process.env.COMPARE_EXIT_ON_CHILD_FAILURE === "true";
 const url = (g: Gateway) => `http://localhost:${g.port}/v1`;
 const log = (...a: unknown[]) => console.log(`[compare]`, ...a);
 
@@ -96,7 +98,12 @@ function startProcess(name: string, command: string, env: Record<string, string>
       if (groupAlive(pgid)) { log(`${name} did not stop in 6 s; killing it`); try { process.kill(-pgid, "SIGKILL"); } catch { /* gone */ } }
     },
   });
-  child.on("exit", (code) => code && !stopping && log(`${name} exited with ${code}; see compare/logs/${name}.log`));
+  child.on("exit", (code, sig) => {
+    if (stopping || (!code && !sig)) return;
+    log(`${name} exited with ${code ?? sig}; see compare/logs/${name}.log`);
+    // Under a service manager, a dead gateway would otherwise stay dead while the launcher (the main PID) lives on.
+    if (EXIT_ON_CHILD_FAILURE) { log("COMPARE_EXIT_ON_CHILD_FAILURE: stopping everything so the service manager restarts it"); process.kill(process.pid, "SIGTERM"); }
+  });
   return child;
 }
 
