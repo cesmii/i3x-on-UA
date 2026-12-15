@@ -20,6 +20,8 @@ server/pki/
 .env
 .env.*
 !.env.example
+notes/
+.eml
 
 # --- Python (tools/) ---
 __pycache__/
