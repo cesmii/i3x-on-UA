@@ -11,7 +11,7 @@ import {
 
 export const ID = {
   Objects: "i=85", References: "i=31", HierarchicalReferences: "i=33", NonHierarchicalReferences: "i=32",
-  HasChild: "i=34", Aggregates: "i=44", HasComponent: "i=47", HasProperty: "i=46", HasSubtype: "i=45",
+  HasChild: "i=34", Organizes: "i=35", Aggregates: "i=44", HasComponent: "i=47", HasProperty: "i=46", HasSubtype: "i=45",
   HasTypeDefinition: "i=40", HasModellingRule: "i=37", HasEncoding: "i=38", HasDescription: "i=39",
   GeneratesEvent: "i=41", HasEventSource: "i=36", HasHistoricalConfiguration: "i=56", HasInterface: "i=17603", HasDictionaryEntry: "i=17597",
   BaseObjectType: "i=58", FolderType: "i=61", BaseInterfaceType: "i=17602", BaseVariableType: "i=62",

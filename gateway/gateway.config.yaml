@@ -25,6 +25,8 @@ interpretation:
   componentsShape: flat              # flat = all composition descendants in one `components` map | nested = components inside components
   singleRoot: ""                     # NodeId (nsu=…) of one Object to present as the ONLY root; the other top-level Objects become its children (synthesized) | "" = off
   singleRootType: Enterprise         # that root is re-typed to gateway:<singleRootType> (typeChanged; OPC UA type kept in metadata)
+  parentSelection: wg                # wg = WG "Choosing a Parent" steps, other paths → named UA edges flagged secondaryParent in metadata | ranked = composition > non-folder > depth > NodeId, other paths → named UA edges
+  secondaryParentMarker: parent      # wg only: secondary-parent edges also say so inline, UA:OrganizedBy → UA-parent:OrganizedBy | "" = metadata only
 
 subscriptions:
   ttlSeconds: 300       # delete a subscription after this long without /sync or an open stream

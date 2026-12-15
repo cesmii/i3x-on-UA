@@ -19,6 +19,10 @@ export interface Interpretation {
   singleRoot: string;
   /** Display name of the gateway ObjectType the single root is re-typed to (gateway:<name>). */
   singleRootType: string;
+  /** How one parent is chosen among several hierarchical paths: wg = the WG "Choosing a Parent" steps (determining-opc-relationship-mapping-proposal.md) | ranked = composition > non-folder > depth > NodeId. */
+  parentSelection: "wg" | "ranked";
+  /** wg only: inline marker added to the namespace prefix of secondary-parent relationships (UA-parent:OrganizedBy); "" = metadata only. */
+  secondaryParentMarker: string;
 }
 export interface Config {
   opcua: { endpoint: string };
@@ -48,5 +52,7 @@ export function loadConfig(): Config {
   }
   c.interpretation.singleRoot ??= "";
   c.interpretation.singleRootType ||= "Enterprise";
+  c.interpretation.parentSelection ||= "wg";
+  c.interpretation.secondaryParentMarker ??= "parent";
   return c;
 }

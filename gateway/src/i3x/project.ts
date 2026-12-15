@@ -90,6 +90,32 @@ export class Projection {
   }
   private isFolder(n: UNode | undefined) { return !!n?.typeDefinition && this.c.isSubtype(n.typeDefinition, ID.FolderType, "type"); }
 
+  // ---------- WG "Choosing a Parent" (switch parentSelection: wg) ----------
+  /** Secondary-parent candidates per Object (wg only): sources not chosen as parent; each becomes an edge named after its OPC UA ReferenceType. */
+  private readonly secondary = new Map<string, Array<{ from: string; type: string }>>();
+  /** Which step a ReferenceType belongs to: 1 Aggregates (not HasProperty), 2 Organizes, 3 HasEventSource/HasNotifier, 0 none. Subtypes count. */
+  private wgStep(rt: string): 0 | 1 | 2 | 3 {
+    if (rt === SINGLE_ROOT_REF) return 0;
+    const sub = (a: string) => this.c.isSubtype(rt, a, "ref");
+    if (sub(ID.Aggregates) && !sub(ID.HasProperty)) return 1;
+    if (sub(ID.Organizes)) return 2;
+    if (sub(ID.HasEventSource)) return 3;
+    return 0;
+  }
+  /** Within a step: NodeClass (OT, VT, DT, RT, V, M, O), then non-folder before folder, then BrowseName name, then NodeId.
+   *  Objects (i=85) sorts last: a node it organizes becomes a root only if nothing else in the step is a candidate [ours]. */
+  private wgRank(a: string, b: string): number {
+    if ((a === ID.Objects) !== (b === ID.Objects)) return a === ID.Objects ? 1 : -1;
+    const order = ["ObjectType", "VariableType", "DataType", "ReferenceType", "Variable", "Method", "Object"];
+    const na = this.m.nodes.get(a)!, nb = this.m.nodes.get(b)!;
+    const ca = order.indexOf(na.nodeClass), cb = order.indexOf(nb.nodeClass);
+    if (ca !== cb) return ca - cb;
+    const fa = this.isFolder(na) ? 1 : 0, fb = this.isFolder(nb) ? 1 : 0;
+    if (fa !== fb) return fa - fb;
+    const cmp = (x: string, y: string) => (x < y ? -1 : x > y ? 1 : 0);   // ordinal, not locale
+    return cmp(na.browseName.name, nb.browseName.name) || cmp(a, b);
+  }
+
   // ---------- build ----------
   async build() {
     const nodes = this.m.nodes;
@@ -110,7 +136,21 @@ export class Projection {
 
     // §4 one parent per Object
     const parentOf = new Map<string, { from: string; type: string } | null>();
-    for (const n of set) {
+    const wg = this.p.parentSelection === "wg";
+    if (wg) for (const n of set) {
+      // WG "Choosing a Parent": Step 1 Aggregates (not HasProperty), Step 2 Organizes, Step 3 HasEventSource (incl. HasNotifier);
+      // Step 4 HasSubtype only applies to types, which are not Objects here; Step 5 no match → root
+      const inc = (incoming.get(n.id) ?? []).filter((x) => setIds.has(x.from) || x.from === ID.Objects);
+      const tiers = [1, 2, 3].map((t) => inc.filter((x) => this.wgStep(x.type) === t).sort((a, b) => this.wgRank(a.from, b.from)));
+      const win = tiers.findIndex((l) => l.length);
+      const chosen = win < 0 ? null : tiers[win][0];
+      parentOf.set(n.id, chosen);
+      if (!chosen) continue;
+      // not-selected candidates of the winning step, plus Step 2 candidates when Step 1 won; never the chosen parent itself
+      const sec = (win === 0 ? [...tiers[0].slice(1), ...tiers[1]] : tiers[win].slice(1)).filter((x) => x.from !== chosen.from && x.from !== ID.Objects);
+      if (sec.length) this.secondary.set(n.id, sec);
+    }
+    else for (const n of set) {
       const cands = (incoming.get(n.id) ?? []).filter((x) => (setIds.has(x.from) || x.from === ID.Objects) && ["composition", "hierarchy"].includes(this.category(x.type)));
       cands.sort((a, b) => {
         const ca = this.category(a.type) === "composition" ? 0 : 1, cb = this.category(b.type) === "composition" ? 0 : 1;
@@ -155,9 +195,17 @@ export class Projection {
         if (k === "plumbing" || k === "property") continue;
         const chosen = parentOf.get(r.target);
         if ((k === "composition" || k === "hierarchy") && chosen && chosen.from === n.id && chosen.type === r.type) continue;
+        if (wg && (k === "composition" || k === "hierarchy")) {
+          // Step 1/2 references are the parent or a secondary parent (edges added below); other hierarchical references are plain graph edges
+          if (this.wgStep(r.type) === 1 || this.wgStep(r.type) === 2) continue;
+          this.graphEdge(n.id, r.type, r.target, "graph");
+          continue;
+        }
         this.graphEdge(n.id, r.type, r.target, k === "graph" ? "graph" : "multiPath");
       }
     }
+    // secondary parents keep their OPC UA reference name (UA:Organizes / UA:OrganizedBy, …); "secondary" is said in metadata, not in the name
+    for (const [id, sec] of this.secondary) for (const x of sec) this.graphEdge(x.from, x.type, id, "multiPath");
     for (const id of this.children.keys()) {
       const o = this.objects.get(id)!;
       o.isComposition = true;
@@ -187,13 +235,32 @@ export class Projection {
   }
   private graphEdge(from: string, rt: string, to: string, role: "graph" | "multiPath") {
     const r = this.m.refTypes.get(rt)!;
-    const fwd = this.typeId(rt);
-    const inv = r.symmetric ? fwd : this.qnameStr(r.browseName.ns, r.inverseName ?? `${r.browseName.name}Inverse`);
-    this.registerRel(fwd, inv, r.browseName.ns, rt, role);
-    if (!r.symmetric) this.registerRel(inv, fwd, r.browseName.ns, rt, role, true);
+    // multiPath edges keep the OPC UA name. That they point at a secondary parent is said twice:
+    // in metadata (hierarchyRole, opcuaRelationship) and, in wg mode, inline in the prefix (UA-parent:OrganizedBy) [switch: secondaryParentMarker]
+    const marked = role === "multiPath" && this.secondaryMarked();
+    const fwd = this.relId(rt, false, marked), inv = this.relId(rt, true, marked);
+    const flag = (h: string, plain: string) => (role === "multiPath" ? { hierarchyRole: h, opcuaRelationship: plain } : {});
+    this.registerRel(fwd, inv, r.browseName.ns, rt, role, false, flag("secondaryChild", this.relId(rt, false, false)));
+    if (!r.symmetric) this.registerRel(inv, fwd, r.browseName.ns, rt, role, true, flag("secondaryParent", this.relId(rt, true, false)));
+    if (marked) for (const [id, h] of [[fwd, "child"], [inv, "parent"]] as const) {
+      const t = this.relTypes.get(id)!;
+      if (!t.displayName.endsWith(")")) t.displayName += r.symmetric ? " (secondary path)" : ` (secondary ${h})`;
+    }
     this.edge(from, fwd, to);
     this.edge(to, inv, from);
   }
+  /** Inline secondary-parent marker applies: wg mode, a marker configured, short ids (nsu ids have no prefix to extend). */
+  private secondaryMarked() { return this.p.parentSelection === "wg" && !!this.p.secondaryParentMarker && this.p.typeIds === "short"; }
+  /** i3X relationship elementId of an OPC UA ReferenceType: forward = BrowseName, inverse = InverseName (symmetric → forward).
+   *  marked: the namespace prefix gets "-<secondaryParentMarker>", e.g. UA:OrganizedBy → UA-parent:OrganizedBy. */
+  private relId(rt: string, inverse: boolean, marked: boolean) {
+    const r = this.m.refTypes.get(rt)!;
+    const name = inverse && !r.symmetric ? r.inverseName ?? `${r.browseName.name}Inverse` : r.browseName.name;
+    if (marked) return `${this.nsShort(r.browseName.ns)}-${this.p.secondaryParentMarker}:${name}`;
+    return inverse && !r.symmetric ? this.qnameStr(r.browseName.ns, name) : this.typeId(rt);
+  }
+  /** i3X relationship elementId a child uses to point at a secondary parent through this ReferenceType. */
+  private inverseRelId(rt: string) { return this.relId(rt, true, this.secondaryMarked()); }
   private qnameStr(ns: string, name: string) { return this.p.typeIds === "nsu" ? `${ns}#${name}` : `${this.nsShort(ns)}:${name}`; }
   registerRel(elementId: string, reverseOf: string, nsUri: string, source: string | null, role: string, inverse = false, extra: Record<string, unknown> = {}) {
     if (this.relTypes.has(elementId)) return;
@@ -350,9 +417,14 @@ export class Projection {
     const t = n.typeDefinition ? this.m.types.get(n.typeDefinition) : undefined;
     const props = n.refs.filter((r) => this.isProp.has(r.target) && this.m.nodes.has(r.target)).map((r) => this.m.nodes.get(r.target)!);
     const fidelity: Fidelity[] = [];
-    const others = inc.filter((x) => setIds.has(x.from) && x !== par && ["composition", "hierarchy"].includes(this.category(x.type)))
-      .map((x) => ({ elementId: x.from, reference: this.typeId(x.type) }));
-    if (others.length) fidelity.push({ aspect: "parent", loss: "multiPath", detail: `Also reached from ${others.map((o) => `${this.m.nodes.get(o.elementId)?.displayName} (${o.reference})`).join(", ")}; kept as graph relationships. parentId follows ${par ? this.typeId(par.type) : "—"} from ${par ? this.m.nodes.get(par.from)?.displayName : "Objects"}.` });
+    // every other hierarchical path in, with its OPC UA ReferenceType; in wg mode also which i3X edge carries it (secondaryParent)
+    const sec = this.secondary.get(n.id) ?? [];
+    const isSec = (x: { from: string; type: string }) => sec.some((s) => s.from === x.from && s.type === x.type);
+    const others = inc.filter((x) => setIds.has(x.from) && x !== par && (["composition", "hierarchy"].includes(this.category(x.type)) || isSec(x)))
+      .map((x) => this.p.parentSelection !== "wg" ? { elementId: x.from, reference: this.typeId(x.type) }
+        : isSec(x) ? { elementId: x.from, reference: this.typeId(x.type), relationship: this.inverseRelId(x.type), opcuaRelationship: this.relId(x.type, true, false), secondaryParent: true }
+        : { elementId: x.from, reference: this.typeId(x.type), relationship: x.from === par?.from ? "(same source as the parent: no extra edge)" : this.inverseRelId(x.type), secondaryParent: false });
+    if (others.length) fidelity.push({ aspect: "parent", loss: "multiPath", detail: `Also reached from ${others.map((o) => `${this.m.nodes.get(o.elementId)?.displayName} (${o.reference})`).join(", ")}; kept as graph relationships named after the OPC UA reference${this.p.parentSelection === "wg" ? " (secondary parents are flagged in metadata.opcua.otherParents and on the relationship type)" : ""}. parentId follows ${par ? this.typeId(par.type) : "—"} from ${par ? this.m.nodes.get(par.from)?.displayName : "Objects"}.` });
     if (t && this.c.isSubtype(t.id, ID.BaseInterfaceType, "type")) fidelity.push({ aspect: "typeDefinition", loss: "approximated", detail: `TypeDefinition ${t.browseName.name} is an OPC UA Interface (abstract); Interfaces are normally applied with HasInterface, not used as a TypeDefinition.` });
     const methods = n.refs.map((r) => this.m.nodes.get(r.target)).filter((x) => x?.nodeClass === "Method").map((x) => this.qname(x!.browseName));
     if (methods.length) fidelity.push({ aspect: "methods", loss: "dropped", detail: `Not callable through i3X 1.0: ${methods.join(", ")}` });
