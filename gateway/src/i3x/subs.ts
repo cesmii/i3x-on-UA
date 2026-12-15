@@ -32,7 +32,7 @@ export class Subscriptions {
   private readonly sweeper: NodeJS.Timeout;
 
   constructor(private readonly session: ClientSession, private readonly c: Crawler, private readonly p: Projection, private readonly v: ValueService,
-    private readonly cfg: { ttlSeconds: number; queueLimit: number; samplingMs: number }) {
+    private readonly cfg: { ttlSeconds: number; queueLimit: number; samplingMs: number; maxSubscriptions: number; maxStreamBufferBytes: number }) {
     for (const [el, src] of p.values) for (const n of src.kind === "leaf" ? [src.node] : src.props.map((x) => x.node)) {
       (this.nodeToElements.get(n) ?? this.nodeToElements.set(n, new Set()).get(n)!).add(el);
     }
@@ -40,7 +40,10 @@ export class Subscriptions {
   }
 
   // ---------- lifecycle ----------
-  create(clientId: string, displayName?: string) {
+  /** Undefined when the server-wide subscription limit is reached (caller answers 429). */
+  create(clientId: string, displayName?: string): Sub | undefined {
+    if (this.subs.size >= this.cfg.maxSubscriptions) this.sweep();
+    if (this.subs.size >= this.cfg.maxSubscriptions) return undefined;
     const sub: Sub = { subscriptionId: randomBytes(24).toString("base64url"), clientId, displayName: displayName ?? "", registrations: new Map(), watch: new Set(),
       pending: [], batches: [], seq: 0, dropped: false, lastActivity: Date.now() };
     this.subs.set(sub.subscriptionId, sub);
@@ -58,7 +61,10 @@ export class Subscriptions {
   }
   private sweep() {
     const now = Date.now();
-    for (const s of [...this.subs.values()]) if (!s.stream && now - s.lastActivity > this.cfg.ttlSeconds * 1000) void this.delete(s);
+    for (const s of [...this.subs.values()]) if (!s.stream && now - s.lastActivity > this.cfg.ttlSeconds * 1000) {
+      this.subs.delete(s.subscriptionId);   // now, so a create() right after a sweep sees the room
+      void this.delete(s);
+    }
   }
   async close() { clearInterval(this.sweeper); for (const s of [...this.subs.values()]) await this.delete(s); await this.opc?.terminate(); }
 
@@ -180,7 +186,11 @@ export class Subscriptions {
   }
   private send(s: Sub, updates: Update[]) {
     s.lastActivity = Date.now();
-    s.stream!.res.write(`data: ${JSON.stringify(updates)}\n\n`);
+    const res = s.stream!.res;
+    // A client that stops reading makes every write pile up in memory. Streams are at-most-once (IG), so
+    // disconnect it instead; the subscription stays and can be re-streamed or synced.
+    if (res.writableLength > this.cfg.maxStreamBufferBytes) { this.closeStream(s); return; }
+    res.write(`data: ${JSON.stringify(updates)}\n\n`);
   }
   private closeStream(s: Sub) {
     if (!s.stream) return;

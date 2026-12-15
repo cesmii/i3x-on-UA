@@ -7,7 +7,7 @@ import type { ValueService } from "../i3x/values.js";
 import type { Subscriptions } from "../i3x/subs.js";
 
 const problem = (status: number, title: string, detail: string) => ({ success: false, responseDetail: { title, status, detail } });
-const TITLES: Record<number, string> = { 400: "Bad Request", 404: "Not Found", 500: "Internal Server Error", 501: "Not Implemented" };
+const TITLES: Record<number, string> = { 400: "Bad Request", 404: "Not Found", 429: "Too Many Requests", 500: "Internal Server Error", 501: "Not Implemented" };
 
 export async function buildServer(cfg: Config, getProjection: () => Projection, values: ValueService, subs: Subscriptions) {
   const app = Fastify({ logger: false, bodyLimit: 10 * 1024 * 1024 });
@@ -122,8 +122,11 @@ export async function buildServer(cfg: Config, getProjection: () => Projection, 
       return fail(reply, 400, "`startTime` and `endTime` are required RFC 3339 timestamps.");
     const start = new Date(b.startTime), end = new Date(b.endTime);
     if (start > end) return fail(reply, 400, "`startTime` must not be after `endTime`.");
-    const items = await values.history(k, start, end, d);
-    return { success: items.every((r) => r.success), results: items };
+    const { items, truncated } = await values.history(k, start, end, d, cfg.limits.historyMaxValues);
+    const body = { success: items.every((r) => r.success), results: items };
+    if (truncated) return reply.code(206).send({ ...body, responseDetail: { title: "Partial Content", status: 206,
+      detail: `History truncated at the server limit of ${cfg.limits.historyMaxValues} values. Elements cut short keep their earliest values: continue from the last timestamp, or query fewer elementIds or a shorter time range.` } });
+    return body;
   });
   app.put(`${base}/objects/value`, async (req, reply) => {
     if (cfg.http.readOnly) return fail(reply, 501, "This deployment is read-only (GATEWAY_READ_ONLY): current-value writes are disabled.");
@@ -158,6 +161,7 @@ export async function buildServer(cfg: Config, getProjection: () => Projection, 
     const c = client(req, reply); if (!c) return reply;
     const dn = (req.body as { displayName?: unknown }).displayName;
     const s = subs.create(c, typeof dn === "string" ? dn : undefined);
+    if (!s) return fail(reply, 429, `Subscription limit reached (${cfg.subscriptions.maxSubscriptions} on this server). Delete subscriptions you no longer use (POST /subscriptions/delete) and try again.`);
     return { success: true, result: { clientId: c, subscriptionId: s.subscriptionId, displayName: s.displayName } };
   });
   app.post(`${base}/subscriptions/list`, async (req, reply) => {

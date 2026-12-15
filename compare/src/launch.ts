@@ -244,15 +244,39 @@ function route(req: http.IncomingMessage, res: http.ServerResponse, cfg: Config,
  * Explorer windows are easy to tell apart. Applied the same way to every gateway, only on the front door;
  * the gateways' own ports are untouched. Marked with an `x-i3x-relabeled` header.
  */
+// Relabel buffers the whole response; above this size (as sent by the gateway, usually gzipped) it is skipped and the
+// response streams through unchanged. The label is cosmetic; buffering a 100 MB history response is not.
+const RELABEL_MAX_BYTES = Number(process.env.FRONT_DOOR_RELABEL_MAX_BYTES ?? 2 * 1024 * 1024);
+const unzip = (b: Buffer, enc: string) => new Promise<Buffer>((ok, ko) => {
+  const done = (e: Error | null, out: Buffer) => (e ? ko(e) : ok(out));
+  if (enc === "gzip") zlib.gunzip(b, done); else if (enc === "deflate") zlib.inflate(b, done); else if (enc === "br") zlib.brotliDecompress(b, done); else ok(b);
+});
+const gzip = (b: Buffer) => new Promise<Buffer>((ok, ko) => zlib.gzip(b, (e, out) => (e ? ko(e) : ok(out))));
+
 function relabelBody(r: http.IncomingMessage, res: http.ServerResponse, map: Record<string, string>, acceptEncoding: string | string[] | undefined, name: string) {
   const chunks: Buffer[] = [];
-  r.on("data", (c: Buffer) => chunks.push(c));
-  r.on("end", () => {
+  let size = 0, passthrough = false;
+  r.on("data", (c: Buffer) => {
+    if (passthrough) return;
+    chunks.push(c);
+    size += c.length;
+    if (size <= RELABEL_MAX_BYTES) return;
+    passthrough = true;   // too big to rewrite: send what we have, then stream the rest
+    r.pause();
+    res.writeHead(r.statusCode ?? 502, { ...endToEnd(r.headers), "x-i3x-gateway": name });
+    for (const x of chunks) res.write(x);
+    chunks.length = 0;
+    r.removeAllListeners("data");
+    r.pipe(res);
+    r.resume();
+  });
+  r.on("end", async () => {
+    if (passthrough) return;
     const original = Buffer.concat(chunks);
     const enc = String(r.headers["content-encoding"] ?? "");
     let buf: Buffer;
     try {
-      const plain = enc === "gzip" ? zlib.gunzipSync(original) : enc === "deflate" ? zlib.inflateSync(original) : enc === "br" ? zlib.brotliDecompressSync(original) : original;
+      const plain = await unzip(original, enc);
       const walk = (v: unknown): unknown => {
         if (Array.isArray(v)) return v.map(walk);
         if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) =>
@@ -261,13 +285,15 @@ function relabelBody(r: http.IncomingMessage, res: http.ServerResponse, map: Rec
       };
       buf = Buffer.from(JSON.stringify(walk(JSON.parse(plain.toString("utf8")))));
     } catch {                                   // not JSON after all: pass through unchanged
+      if (res.destroyed) return;
       res.writeHead(r.statusCode ?? 502, { ...endToEnd(r.headers), "x-i3x-gateway": name });
       res.end(original);
       return;
     }
     const headers: http.OutgoingHttpHeaders = { ...endToEnd(r.headers), "x-i3x-gateway": name, "x-i3x-relabeled": "1" };
     delete headers["content-length"]; delete headers["content-encoding"]; delete headers["transfer-encoding"];
-    if (/\bgzip\b/.test(String(acceptEncoding ?? ""))) { buf = zlib.gzipSync(buf); headers["content-encoding"] = "gzip"; }   // IG: gzip when asked
+    if (/\bgzip\b/.test(String(acceptEncoding ?? ""))) { buf = await gzip(buf); headers["content-encoding"] = "gzip"; }   // IG: gzip when asked
+    if (res.destroyed) return;   // client gave up while we were compressing
     headers["content-length"] = buf.length;
     res.writeHead(r.statusCode ?? 502, headers);
     res.end(buf);

@@ -158,30 +158,51 @@ export class ValueService {
   }
 
   // ---------- POST /objects/history ----------
-  async history(ids: string[], start: Date, end: Date, maxDepth: number) {
+  /**
+   * At most `maxValues` VQTs per response, so one "everything, all time" request can't exhaust memory.
+   * Leaves are read in order; the one that crosses the limit keeps its earliest values (continue from its last
+   * timestamp), later leaves are not read at all. `truncated` → the caller answers 206.
+   */
+  async history(ids: string[], start: Date, end: Date, maxDepth: number, maxValues = Infinity) {
     const plan = ids.map((id) => (this.p.objects.has(id) ? { id, desc: this.descendants(id, maxDepth).slice(0, MAX_ELEMENTS) } : null));
     const all = [...new Set(plan.flatMap((x) => (x ? [x.id, ...x.desc] : [])))];
     const leaves = all.filter((id) => this.p.values.get(id)?.kind === "leaf");
+    // a leaf appears once per item that includes it (itself, or as a component of an ancestor that was also asked
+    // for), and the budget is for the response, so its values count that many times
+    const times = new Map<string, number>();
+    for (const x of plan) if (x) for (const id of [x.id, ...x.desc]) times.set(id, (times.get(id) ?? 0) + 1);
     const hist = new Map<string, VQT[]>();
-    for (let i = 0; i < leaves.length; i += 100) {
-      const part = leaves.slice(i, i + 100);
+    let budget = maxValues, truncated = false;
+    const CHUNK = 25;   // small chunks: peak memory is bounded by one chunk's raw history, not the whole request
+    for (let i = 0; i < leaves.length && budget > 0; i += CHUNK) {
+      const part = leaves.slice(i, i + CHUNK);
       const res = await this.c.readHistory(part.map((id) => this.p.values.get(id)!.node), start, end);
-      part.forEach((id, j) => {
-        const r = res[j];
+      for (let j = 0; j < part.length; j++) {
+        const id = part[j], r = res[j];
+        if (budget <= 0) { truncated = true; break; }
         const dt = this.p.values.get(id)!.dataType;
-        const vals = r && r.statusCode.isGood() ? ((r.historyData as { dataValues?: DataValue[] })?.dataValues ?? []).filter((d) => d.statusCode.value !== StatusCodes.BadBoundNotFound.value) : [];
+        let vals = r && r.statusCode.isGood() ? ((r.historyData as { dataValues?: DataValue[] })?.dataValues ?? []).filter((d) => d.statusCode.value !== StatusCodes.BadBoundNotFound.value) : [];
+        const k = times.get(id) ?? 1, room = Math.floor(budget / k);
+        if (room <= 0) { truncated = true; budget = 0; break; }
+        if (vals.length > room) { vals = vals.slice(0, room); truncated = true; }
+        budget -= vals.length * k;
         hist.set(id, vals.map((d) => this.vqt(d, dt)));
-      });
+      }
     }
+    if (hist.size < leaves.length) truncated = true;
+    const unread = (id: string) => this.p.values.get(id)?.kind === "leaf" && !hist.has(id);
     const noData = (): VQT[] => [{ value: null, quality: "GoodNoData", timestamp: start.toISOString() }];
     const valuesOf = (id: string) => { const h = hist.get(id); return h && h.length ? h : noData(); };
-    return plan.map((x, i) => {
+    const items = plan.map((x, i) => {
       if (!x) return { success: false, elementId: ids[i], responseDetail: { title: "Not Found", status: 404, detail: `Element not found: ${ids[i]}` } };
+      if (unread(x.id)) return { success: false, elementId: x.id, responseDetail: { title: "Partial Content", status: 206,
+        detail: `Not returned: this response reached the server limit of ${maxValues} values. Query this element on its own or with a shorter time range.` } };
       const o = this.p.objects.get(x.id)!;
       const result: Record<string, unknown> = { isComposition: o.isComposition, values: valuesOf(x.id) };
-      if (o.isComposition && maxDepth !== 1) result.components = this.components(x.id, x.desc, (cid) => ({ isComposition: this.p.objects.get(cid)!.isComposition, values: valuesOf(cid) }));
+      if (o.isComposition && maxDepth !== 1) result.components = this.components(x.id, x.desc.filter((d) => !unread(d)), (cid) => ({ isComposition: this.p.objects.get(cid)!.isComposition, values: valuesOf(cid) }));
       return { success: true, elementId: x.id, result };
     });
+    return { items, truncated };
   }
 
   // ---------- PUT /objects/value (full-value writes; unchanged attributes are not re-written) ----------

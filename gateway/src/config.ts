@@ -27,7 +27,9 @@ export interface Interpretation {
 export interface Config {
   opcua: { endpoint: string };
   http: { port: number; host: string; basePath: string; serverName: string; readOnly?: boolean };
-  subscriptions: { ttlSeconds: number; queueLimit: number; samplingMs: number };
+  subscriptions: { ttlSeconds: number; queueLimit: number; samplingMs: number; maxSubscriptions: number; maxStreamBufferBytes: number };
+  /** Server limits that keep one client from exhausting memory (shared public endpoints). */
+  limits: { historyMaxValues: number };
   interpretation: Interpretation;
 }
 
@@ -44,6 +46,23 @@ export function loadConfig(): Config {
   if (env.GATEWAY_BASE_PATH !== undefined) c.http.basePath = env.GATEWAY_BASE_PATH;
   if (env.GATEWAY_READ_ONLY !== undefined) c.http.readOnly = env.GATEWAY_READ_ONLY === "1" || env.GATEWAY_READ_ONLY === "true";
   c.http.readOnly = !!c.http.readOnly;
+  // limits: defaults if the YAML predates them, then environment overrides (positive integers only)
+  c.subscriptions.maxSubscriptions ??= 1000;
+  c.subscriptions.maxStreamBufferBytes ??= 1024 * 1024;
+  c.limits ??= { historyMaxValues: 100_000 };
+  c.limits.historyMaxValues ??= 100_000;
+  const int = (name: string, set: (n: number) => void) => {
+    const v = env[name];
+    if (v === undefined || v === "") return;
+    const n = Number(v);
+    if (!Number.isInteger(n) || n <= 0) throw new Error(`${name} must be a positive integer, got "${v}"`);
+    set(n);
+  };
+  int("GATEWAY_SUB_TTL_SECONDS", (n) => (c.subscriptions.ttlSeconds = n));
+  int("GATEWAY_SUB_QUEUE_LIMIT", (n) => (c.subscriptions.queueLimit = n));
+  int("GATEWAY_MAX_SUBSCRIPTIONS", (n) => (c.subscriptions.maxSubscriptions = n));
+  int("GATEWAY_STREAM_BUFFER_BYTES", (n) => (c.subscriptions.maxStreamBufferBytes = n));
+  int("GATEWAY_HISTORY_MAX_VALUES", (n) => (c.limits.historyMaxValues = n));
   c.http.basePath = (c.http.basePath ?? "").replace(/\/+$/, "");
   // interpretation switches: I3X_<KEY>=value, e.g. I3X_ENUMS=name
   for (const k of Object.keys(c.interpretation) as Array<keyof Interpretation>) {

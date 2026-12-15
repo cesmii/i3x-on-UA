@@ -198,9 +198,16 @@ interface Sub { id: string; clientId: string; displayName: string; regs: Map<str
   batches: Array<{ sequenceNumber: number; updates: Update[] }>; seq: number; dropped: boolean; seen: number; stream?: ServerResponse }
 const subs = new Map<string, Sub>();
 const QUEUE_LIMIT = 10_000, TTL_MS = 300_000;
+// limits for shared public endpoints: subscriptions across all clients, unsent SSE bytes before a slow client is cut off
+const MAX_SUBS = Number(process.env.UNS_MAX_SUBSCRIPTIONS ?? 1000);
+const STREAM_BUFFER_BYTES = Number(process.env.UNS_STREAM_BUFFER_BYTES ?? 1024 * 1024);
+function sweep() { for (const [id, s] of subs) if (!s.stream && Date.now() - s.seen > TTL_MS) subs.delete(id); }
 const expand = (id: string, depth: number): string[] => [id, ...(depth === 1 ? [] : elements.get(id)!.components.flatMap((c) => expand(c, depth === 0 ? 0 : depth - 1)))];
 function deliver(s: Sub, u: Update) {
-  if (s.stream) { s.stream.write(`data: ${JSON.stringify([u])}\n\n`); s.seen = Date.now(); return; }
+  if (s.stream) {
+    if (s.stream.writableLength > STREAM_BUFFER_BYTES) { s.stream.end(); s.stream = undefined; return; }   // client stopped reading
+    s.stream.write(`data: ${JSON.stringify([u])}\n\n`); s.seen = Date.now(); return;
+  }
   s.pending.push(u);
   while (s.pending.length + s.batches.reduce((a, b) => a + b.updates.length, 0) > QUEUE_LIMIT) {
     s.dropped = true;
@@ -208,14 +215,14 @@ function deliver(s: Sub, u: Update) {
   }
 }
 function publish(id: string) { const e = elements.get(id)!; for (const s of subs.values()) if (s.watch.has(id)) deliver(s, { elementId: id, ...e.vqt }); }
-setInterval(() => { for (const [id, s] of subs) if (!s.stream && Date.now() - s.seen > TTL_MS) subs.delete(id); }, 15_000).unref();
+setInterval(sweep, 15_000).unref();
 
 // ---------------------------------------------------------------- i3X HTTP API
 const app = Fastify({ logger: false });
 await app.register(compress, { global: true, encodings: ["gzip", "deflate"], threshold: 0 });   // IG: gzip whenever asked
 const base = `${(process.env.UNS_BASE_PATH ?? "").replace(/\/+$/, "")}/v1`;
 const problem = (status: number, title: string, detail: string) => ({ success: false, responseDetail: { title, status, detail } });
-const fail = (r: FastifyReply, status: number, detail: string) => r.code(status).send(problem(status, { 400: "Bad Request", 404: "Not Found", 501: "Not Implemented" }[status] ?? "Error", detail));
+const fail = (r: FastifyReply, status: number, detail: string) => r.code(status).send(problem(status, { 400: "Bad Request", 404: "Not Found", 429: "Too Many Requests", 501: "Not Implemented" }[status] ?? "Error", detail));
 const notFound = (key: string, id: string, what = "Element") => ({ success: false, [key]: id, responseDetail: { title: "Not Found", status: 404, detail: `${what} not found: ${id}` } });
 const body = (req: FastifyRequest) => (req.body ?? {}) as Record<string, any>;
 const ids = (req: FastifyRequest, r: FastifyReply) => {
@@ -301,6 +308,8 @@ const needClient = (req: FastifyRequest, r: FastifyReply) => { const c = body(re
 const subIds = (req: FastifyRequest, r: FastifyReply) => { const v = body(req).subscriptionIds; if (!Array.isArray(v) || !v.length) { void fail(r, 400, "subscriptionIds must be a non-empty array"); return null; } return v as string[]; };
 app.post(`${base}/subscriptions`, async (req, r) => {
   const c = needClient(req, r); if (!c) return r;
+  if (subs.size >= MAX_SUBS) sweep();
+  if (subs.size >= MAX_SUBS) return fail(r, 429, `Subscription limit reached (${MAX_SUBS} on this server). Delete subscriptions you no longer use and try again.`);
   const s: Sub = { id: randomBytes(24).toString("base64url"), clientId: c, displayName: String(body(req).displayName ?? ""), regs: new Map(), watch: new Set(),
     pending: [], batches: [], seq: 0, dropped: false, seen: Date.now() };
   subs.set(s.id, s);

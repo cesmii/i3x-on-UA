@@ -29,6 +29,10 @@ interpretation:
   secondaryParentMarker: parent      # wg only: secondary-parent edges also say so inline, UA:OrganizedBy → UA-parent:OrganizedBy | "" = metadata only
 
 subscriptions:
-  ttlSeconds: 300       # delete a subscription after this long without /sync or an open stream
-  queueLimit: 10000     # updates per subscription before the oldest are dropped (→ 206 on /sync)
+  ttlSeconds: 300       # [GATEWAY_SUB_TTL_SECONDS] delete a subscription after this long without /sync or an open stream
+  queueLimit: 10000     # [GATEWAY_SUB_QUEUE_LIMIT] updates per subscription before the oldest are dropped (→ 206 on /sync)
   samplingMs: 250       # OPC UA MonitoredItem sampling interval
+  maxSubscriptions: 1000          # [GATEWAY_MAX_SUBSCRIPTIONS] all clients together; POST /subscriptions → 429 beyond it
+  maxStreamBufferBytes: 1048576   # [GATEWAY_STREAM_BUFFER_BYTES] unsent SSE data per stream before a slow client is disconnected
+limits:
+  historyMaxValues: 100000        # [GATEWAY_HISTORY_MAX_VALUES] VQTs per POST /objects/history response (→ 206 beyond it)
