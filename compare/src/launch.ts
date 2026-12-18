@@ -22,6 +22,8 @@ const LOGS = path.join(ROOT, "compare/logs");
 interface Gateway {
   enabled: boolean; label: string; docs?: string; kind: "process" | "docker"; port: number; env?: Record<string, string>;
   command?: string; image?: string; containerName?: string; containerPort?: number;
+  /** Set only by COMPARE_HOST_<NAME>: the gateway runs elsewhere (e.g. its own Compose service); never started here. */
+  host?: string;
   /** Front door only: displayName → replacement in JSON responses, so Explorer windows are easy to tell apart. */
   relabel?: Record<string, string>;
 }
@@ -39,6 +41,9 @@ function loadConfig(): Config {
   for (const [name, g] of Object.entries(raw.gateways)) {
     const v = process.env[`COMPARE_PORT_${name.toUpperCase()}`];
     if (v) g.port = Number(v);
+    // per-host external gateway: COMPARE_HOST_<NAME>=i3x2ua (e.g. a sibling container in docker compose)
+    const h = process.env[`COMPARE_HOST_${name.toUpperCase()}`];
+    if (h) g.host = h;
   }
   // ${opcua.*} and ${port} (the gateway's own port) are expanded in env values, so each port is set in one place
   for (const g of Object.values(raw.gateways)) for (const k of Object.keys(g.env ?? {})) g.env![k] = expand(String(g.env![k])).replace(/\$\{port\}/g, String(g.port));
@@ -52,7 +57,7 @@ const READ_ONLY = process.env.COMPARE_READ_ONLY === "1" || process.env.COMPARE_R
 const CORS = process.env.FRONT_DOOR_CORS !== "0" && process.env.FRONT_DOOR_CORS !== "false";
 /** systemd deployments: if a managed process dies, exit so Restart=always brings the whole stack back. */
 const EXIT_ON_CHILD_FAILURE = process.env.COMPARE_EXIT_ON_CHILD_FAILURE === "1" || process.env.COMPARE_EXIT_ON_CHILD_FAILURE === "true";
-const url = (g: Gateway) => `http://localhost:${g.port}/v1`;
+const url = (g: Gateway) => `http://${g.host ?? "localhost"}:${g.port}/v1`;
 const log = (...a: unknown[]) => console.log(`[compare]`, ...a);
 
 function portOpen(port: number, host = "127.0.0.1"): Promise<boolean> {
@@ -164,7 +169,8 @@ async function up() {
   const ready: Record<string, string> = {};
   for (const [name, g] of Object.entries(cfg.gateways)) {
     if (!g.enabled) { ready[name] = "disabled"; continue; }
-    if (await portOpen(g.port)) { log(`${name}: something already listens on :${g.port}; using it as-is (not managed)`); }
+    if (g.host) log(`${name}: external at ${g.host}:${g.port} (COMPARE_HOST_${name.toUpperCase()}); waiting for it (not managed)`);
+    else if (await portOpen(g.port)) { log(`${name}: something already listens on :${g.port}; using it as-is (not managed)`); }
     else if (g.kind === "process") startProcess(name, g.command!, g.env);
     else if (g.kind === "docker") {
       if (!dockerAvailable()) { log(`${name}: Docker is not running; start Docker Desktop and re-run to include it`); ready[name] = "docker not running"; continue; }
@@ -241,8 +247,8 @@ function route(req: http.IncomingMessage, res: http.ServerResponse, cfg: Config,
   const name = m && cfg.gateways[m[1]] ? m[1] : cfg.active;
   const pathOut = m && cfg.gateways[m[1]] ? m[2] : u;
   const g = cfg.gateways[name];
-  const up = http.request({ host: "127.0.0.1", port: g.port, method: req.method, path: pathOut,
-    headers: { ...endToEnd(req.headers), host: `localhost:${g.port}`, "x-forwarded-host": req.headers.host ?? "", "x-forwarded-prefix": m ? `/${m[1]}` : "", "x-i3x-gateway": name } },
+  const up = http.request({ host: g.host ?? "127.0.0.1", port: g.port, method: req.method, path: pathOut,
+    headers: { ...endToEnd(req.headers), host: `${g.host ?? "localhost"}:${g.port}`, "x-forwarded-host": req.headers.host ?? "", "x-forwarded-prefix": m ? `/${m[1]}` : "", "x-i3x-gateway": name } },
   (r) => {
     const json = String(r.headers["content-type"] ?? "").includes("application/json");
     if (!g.relabel || !json) { res.writeHead(r.statusCode ?? 502, { ...endToEnd(r.headers), "x-i3x-gateway": name }); r.pipe(res); return; }

@@ -1,0 +1,14 @@
+**/node_modules
+.git
+.env
+.env.*
+!.env.example
+**/pki
+compare/logs
+factory/out
+*.log
+docs/machinery
+docs/opcua
+docs/pmmi
+docs/*.pptx
+.claude

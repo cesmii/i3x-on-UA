@@ -1,0 +1,43 @@
+# i3X over OPC UA with Docker only (no Node.js needed):
+#   docker compose up --build       → http://localhost:8084  (/cesmii/v1, /i3x2ua/v1, /uns/v1; / = status)
+#   OPC UA plant                    → opc.tcp://localhost:4840/UA/BeverageFactory
+# Edit the source and re-run with --build to see changes. Ctrl-C (or docker compose down) stops it.
+# Simulation settings (SIM_SPEED, SIM_SEED, SIM_HISTORY, SIM_FAULTS, I3X_* switches): see .env.example; put them in
+# a .env file next to this one, or under `environment:` below.
+name: i3x-on-ua
+
+services:
+  i3x:
+    build: .
+    image: i3x-on-ua:local
+    hostname: i3x
+    init: true
+    ports:
+      - "8084:8084"   # front door
+      - "4840:4840"   # OPC UA plant
+    environment:
+      # i3x2ua runs as its own container (below): the launcher waits for it there instead of starting it
+      COMPARE_HOST_I3X2UA: i3x2ua
+      COMPARE_PORT_I3X2UA: "8000"
+      SIM_SPEED: ${SIM_SPEED:-1}
+      SIM_SEED: ${SIM_SEED:-42}
+      SIM_HISTORY: ${SIM_HISTORY:-3600}
+      SIM_FAULTS: ${SIM_FAULTS:-}
+    restart: unless-stopped
+
+  # Andreas Heine's i3x2ua (AGPL-3.0-or-later), run as the unmodified upstream image.
+  # Keep image and settings in step with the i3x2ua entry in compare/gateways.yaml (fairness rule: only
+  # connection settings differ from his defaults).
+  i3x2ua:
+    image: ghcr.io/andreasheine/i3x2ua:1.19.0
+    depends_on: [i3x]
+    environment:
+      I3X_OPCUA_ENDPOINT: opc.tcp://i3x:4840/UA/BeverageFactory
+      I3X_OPCUA_SECURITY_MODE: None
+      I3X_MODEL_PRELOAD_ON_STARTUP: "true"
+      I3X_MODEL_PRELOAD_BLOCKING: "true"
+      I3X_SUBSCRIPTION_INTERVAL_SECONDS: "1"
+      I3X_ENABLE_WRITES: "0"
+      I3X_ENABLE_MCP: "0"
+      I3X_LOG_LEVEL: WARN
+    restart: unless-stopped

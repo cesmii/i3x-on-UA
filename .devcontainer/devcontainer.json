@@ -1,0 +1,25 @@
+{
+  // GitHub Codespaces / VS Code Dev Containers: the whole demo in a browser tab.
+  // After the Codespace opens: run ./start.sh in the terminal, then open the forwarded port 8084.
+  "name": "i3X over OPC UA",
+  "image": "mcr.microsoft.com/devcontainers/base:bookworm",
+  "features": {
+    "ghcr.io/devcontainers/features/node:1": { "version": "24" },
+    // only for the i3x2ua gateway (a container); the rest runs without Docker
+    "ghcr.io/devcontainers/features/docker-in-docker:2": {}
+  },
+  "hostRequirements": { "cpus": 2, "memory": "8gb" },
+  "postCreateCommand": "npm ci --no-audit --no-fund && (test -f .env || cp .env.example .env)",
+  "forwardPorts": [8084, 8081, 8082, 8083],
+  "portsAttributes": {
+    "8084": { "label": "i3X front door (/cesmii/v1, /i3x2ua/v1, /uns/v1)", "onAutoForward": "notify" },
+    "8081": { "label": "cesmii gateway (direct)", "onAutoForward": "silent" },
+    "8082": { "label": "i3x2ua gateway (direct)", "onAutoForward": "silent" },
+    "8083": { "label": "uns server (direct)", "onAutoForward": "silent" },
+    "4840": { "label": "OPC UA plant (opc.tcp: usable inside the Codespace only)", "onAutoForward": "ignore" }
+  },
+  "customizations": {
+    "codespaces": { "openFiles": ["README.md"] },
+    "vscode": { "extensions": ["humao.rest-client"] }
+  }
+}
