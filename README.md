@@ -60,7 +60,7 @@ Solid arrows are material flow; dotted arrows are graph relationships between th
 
 ## Run it yourself
 
-You need **Node.js 24** and **git**. **Docker** is optional: it's only used for the i3x2ua container, which is skipped without it. Works on macOS, Linux and WSL.
+You need **Node.js 24** and **git**. **Docker** is optional: it's only used for the i3x2ua container, which is skipped without it. Works on macOS, Linux and WSL. No Node.js, or on Windows without WSL? See [With Docker only](#with-docker-only) or [In GitHub Codespaces](#in-github-codespaces) below.
 
 ```sh
 git clone https://github.com/cesmii/i3x-on-UA.git
@@ -95,6 +95,34 @@ Settings:
 
 Each part can also run on its own, e.g. `npm start -w server` (plant only) or `npm start -w gateway`.
 
+### With Docker only
+
+You need **Docker** with Compose (Docker Desktop, or Docker Engine with the Compose plugin) and nothing else: no Node.js. This works on Windows too.
+
+```sh
+git clone https://github.com/cesmii/i3x-on-UA.git
+cd i3x-on-UA
+docker compose up --build
+```
+
+The first build takes a minute or two. The plant, the cesmii and uns servers and the front door run in one container; i3x2ua runs in its own container, from the same pinned image as above. Wait for the same `front door` line, then connect with the URLs in the table above. Ctrl-C (or `docker compose down`) stops everything.
+
+- **Settings:** copy `.env.example` to `.env` and edit it; Compose passes on the simulation settings (`SIM_SPEED`, `SIM_SEED`, `SIM_HISTORY`, `SIM_FAULTS`).
+- **Code or plant changes** (e.g. `factory/plant/line1.yaml`): run `docker compose up --build` again.
+- **Port already in use:** change the left-hand number under `ports:` in `compose.yaml`, e.g. `"9084:8084"`.
+
+### In GitHub Codespaces
+
+Nothing to install. On GitHub: **Code** → **Codespaces** → **Create codespace**. The dev container (`.devcontainer/`) brings Node.js 24 and Docker, and installs the dependencies. If VS Code asks whether you trust the folder, say yes. When it's ready, in the terminal:
+
+```sh
+./start.sh
+```
+
+(`docker compose up --build` works there too.) VS Code forwards port 8084. Inside the Codespace, use it as `http://localhost:8084`. To reach it from outside, e.g. from the i3X Explorer: open the **Ports** tab, right-click 8084 → **Port Visibility** → **Public**, and use its `https://…-8084.app.github.dev` address with `/cesmii/v1`, `/i3x2ua/v1` or `/uns/v1`. A private port only answers requests from your signed-in browser. The OPC UA plant (4840) can be reached only from inside the Codespace.
+
+Codespaces usage counts against the GitHub account that creates it. Personal accounts get a free monthly allowance, and an idle Codespace stops after 30 minutes. To pick up again, restart it and run `./start.sh`.
+
 ## Where to read next
 
 | | |
@@ -120,6 +148,7 @@ compare/    launcher + front door that runs them side by side
 nodesets/   OPC Foundation NodeSets (standard/), the vendor profile, the generated plant model (factory/)
 deploy/     systemd unit, Nginx site and auto-deploy script for https://opcua.i3x.dev
 docs/       design notes, comparisons, i3X reference copies
+Dockerfile, compose.yaml, .devcontainer/   run with Docker only, or in GitHub Codespaces
 ```
 
 This is a CESMII i3X working-group project. The i3X specification is at [cesmii/i3X](https://github.com/cesmii/i3X).
